@@ -160,6 +160,7 @@ tbody .sum{font-weight:700;background:var(--sum-bg,#f0f4ff);border-top:2px solid
       <label id="lb-proj">项目</label><select id="f-proj"></select>
       <label id="lb-rank">P级</label><select id="f-rank"></select>
       <label>岗位</label><select id="f-pos"></select>
+      <label id="lb-team" style="display:none">团队</label><select id="f-team" style="display:none"></select>
       <input id="f-name" placeholder="人员搜索（姓名）">
       <button class="btn" onclick="resetFilters()">重置</button>
     </div>
@@ -214,7 +215,7 @@ tbody .sum{font-weight:700;background:var(--sum-bg,#f0f4ff);border-top:2px solid
 <script>
 // 强制刷新数据文件，避免浏览器/PWA/Railway缓存旧版数据
 (function(){
-  var v = '202612040950'; // 兜底（本部署时版本，仅当 version.json 拉取失败时启用）
+  var v = '202612041040'; // 兜底（本部署时版本，仅当 version.json 拉取失败时启用）
   try {
     var x = new XMLHttpRequest();
     x.open('GET', 'version.json?t=' + Date.now(), false);
@@ -446,11 +447,13 @@ function joinListFor(org, range){
   }
   var p=document.getElementById('f-proj').value, r=document.getElementById('f-rank').value,
       pos=document.getElementById('f-pos').value, nm=document.getElementById('f-name').value.trim();
+  var tv=teamFilterVal();
   return list.filter(function(s){
     var pr = s._proj||s.project, rk=s._rank||s.rank, ps=s._posRaw||s.position, tm=s._team||s.team;
     if(p!=='all' && pr!==p && tm!==p) return false;
     if(r!=='all' && rk!==r) return false;
     if(pos!=='all' && ps!==pos && s._pos!==pos && s._posClass!==pos) return false;
+    if(!matchTeam(tm, tv)) return false;
     if(nm && (s.name||'').indexOf(nm)<0) return false;
     return true;
   });
@@ -472,37 +475,70 @@ function inRange(dateStr, range){
   if(!dateStr) return false;
   return dateStr>=range[0] && dateStr<=range[1];
 }
+/* 团队筛选（蓝锦专属）：梅江铃团队 / 李建红团队 / 职能团队（team 为空 → 职能） */
+function teamFilterVal(){
+  var el=document.getElementById('f-team');
+  return (el && el.style.display!=='none' && el.value) ? el.value : 'all';
+}
+function matchTeam(tk, tv){
+  if(!tv || tv==='all') return true;
+  if(tv==='职能团队') return !tk;
+  return tk===tv;
+}
 function filterStaff(list){
   var p=document.getElementById('f-proj').value, r=document.getElementById('f-rank').value,
       pos=document.getElementById('f-pos').value, nm=document.getElementById('f-name').value.trim();
+  var tv=teamFilterVal();
   return list.filter(function(s){
-    if(p!=='all' && s._proj!==p && s._team!==p) return false;
+    var pr=s._proj||s.project, tk=s._team||s.team;
+    if(p!=='all' && pr!==p && tk!==p) return false;
     if(r!=='all' && s._rank!==r) return false;
     if(pos!=='all' && s._pos!==pos && s._posClass!==pos && s._posRaw!==pos) return false;
+    if(!matchTeam(tk, tv)) return false;
     if(nm && (s.name||'').indexOf(nm)<0) return false;
     return true;
   });
 }
 function filterLeavers(list, useTime){
   var p=document.getElementById('f-proj').value, nm=document.getElementById('f-name').value.trim();
+  var tv=teamFilterVal();
   var range = useTime ? timeRange() : null;
   return list.filter(function(l){
-    if(p!=='all' && l.project!==p && l._team!==p) return false;
+    if(p!=='all' && l.project!==p && (l._team||l.team)!==p) return false;
+    if(!matchTeam(l._team||l.team, tv)) return false;
     if(nm && (l.name||'').indexOf(nm)<0) return false;
     if(useTime && !inRange(l.resignDate, range)) return false;
     return true;
   });
 }
 
+/* 项目/仓库下拉选项：蓝锦按数据动态生成（在职+离职出现过的项目，按在职人数降序），
+   新项目入通讯录后自动出现在筛选里，无需改代码；紫弦沿用固定仓库表（2026-12-04 用户要求筛选联动） */
+function projListOf(org){
+  var cnt={}, order=[];
+  function add(q, n){ if(!q) return; if(cnt[q]==null){ cnt[q]=0; order.push(q); } cnt[q]+=n; }
+  staffOf(org).forEach(function(s){ add(s._proj||s.project, 1); });
+  leaversOf(org).forEach(function(l){ add(l.project, 0); });
+  return order.sort(function(a,b){ return (cnt[b]||0)-(cnt[a]||0); });
+}
 function buildFilters(){
   var org = state.org;
   var projSel = document.getElementById('f-proj'), rankSel = document.getElementById('f-rank'), posSel = document.getElementById('f-pos');
-  var projects = org==='lanjin' ? LJ_PROJECTS : ZX_WH.filter(function(w){
+  var projects = org==='lanjin' ? projListOf('lanjin') : ZX_WH.filter(function(w){
     return staffOf(org).some(function(s){return s._proj===w;}) || leaversOf(org).some(function(l){return l.project===w;});
   });
   document.getElementById('lb-proj').textContent = org==='lanjin' ? '项目' : '仓库';
   document.getElementById('lb-rank').textContent = org==='lanjin' ? 'P级' : '职级';
-  projSel.innerHTML = '<option value="all">全部</option>' + projects.map(function(p){return '<option>'+p+'</option>';}).join('');
+  projSel.innerHTML = '<option value="all">全部</option>' + projects.map(function(p){return '<option>'+esc(p)+'</option>';}).join('');
+  /* 团队筛选（仅蓝锦）：梅江铃团队 / 李建红团队 / 职能团队；紫弦隐藏 */
+  var teamSel = document.getElementById('f-team'), lbTeam = document.getElementById('lb-team');
+  if(org==='lanjin'){
+    teamSel.style.display=''; lbTeam.style.display='';
+    teamSel.innerHTML = '<option value="all">全部</option><option>梅江铃团队</option><option>李建红团队</option><option>职能团队</option>';
+  }else{
+    teamSel.style.display='none'; lbTeam.style.display='none';
+    teamSel.value='all';
+  }
   var ranks = org==='lanjin' ? ['P1','P2','P3','P4','P5','P6'] : ['初级','中级','高级'];
   var realRanks = {}; staffOf(org).forEach(function(s){ if(s._rank) realRanks[s._rank]=1; });
   ranks.forEach(function(r){ realRanks[r]=1; });
@@ -523,6 +559,7 @@ function resetFilters(){
   document.getElementById('f-proj').value='all';
   document.getElementById('f-rank').value='all';
   document.getElementById('f-pos').value='all';
+  document.getElementById('f-team').value='all';
   document.getElementById('f-name').value='';
   render();
 }
@@ -861,7 +898,7 @@ function analysisView1(org, staff){
   var shortTen = staff.filter(function(s){return s.tenureYears!=null && s.tenureYears<0.25;}).length;
   h += '<div class="insight"><b>整体盘面：</b>当前筛选范围在职 '+staff.length+' 人；试用期 '+prob.length+' 人（'+pct(prob.length,staff.length)+'%）；司龄不足3个月的新人 '+shortTen+' 人（'+pct(shortTen,staff.length)+'%）。'
     + (noEdu>0 ? ' 学历字段缺失 '+noEdu+' 人，建议在钉钉花名册补录后数据自动修正。':'')+'</div>';
-  var groups = org==='lanjin' ? LJ_PROJECTS : ZX_WH;
+  var groups = org==='lanjin' ? projListOf(org) : ZX_WH;
   var d90 = new Date(); d90.setDate(d90.getDate()-90); var d90s = ymd(d90);
   var abn = [];
   groups.forEach(function(g){
@@ -1783,7 +1820,7 @@ document.querySelectorAll('.nav').forEach(function(el){
 document.querySelectorAll('.orgtab').forEach(function(el){
   el.onclick=function(){ document.querySelectorAll('.orgtab').forEach(function(x){x.classList.remove('on');}); el.classList.add('on'); state.org=el.dataset.org; buildFilters(); render(); };
 });
-['f-time','f-proj','f-rank','f-pos'].forEach(function(id){ document.getElementById(id).onchange=render; });
+['f-time','f-proj','f-rank','f-pos','f-team'].forEach(function(id){ document.getElementById(id).onchange=render; });
 /* 历史月份下拉（动态生成于 vRecruit）用事件委托绑定，避免元素重建后丢失监听 */
 document.addEventListener('change', function(e){ if(e.target && e.target.id==='f-hist'){ state.histMonth = e.target.value; render(); } });
 document.getElementById('f-name').oninput=function(){ render(); };
